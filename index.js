@@ -19,6 +19,7 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocket.Server({ server });
 const activeClients = new Map(); // alias -> ws connection
 const channelListeners = new Map(); // channel_id -> Set(ws)
+const pendingOfflineMessages = new Map(); // target_id -> Array of pending offline messages
 
 server.listen(PORT, () => {
   console.log(`[Ziko Connect Server] HTTP & WebSocket running on port ${PORT}`);
@@ -39,7 +40,6 @@ wss.on('connection', (ws) => {
             const rawId = registerValue;
             const compactKey = rawId.replace(/[-@ ]/g, ''); // ZICYBER108
 
-            // Extract parts (e.g. ZI-CYBER-108 -> CYBER, 108, CYBER108)
             const parts = rawId.split('-');
 
             activeClients.set(rawId, ws);
@@ -56,17 +56,46 @@ wss.on('connection', (ws) => {
               if (pin) { activeClients.set(pin, ws); registeredKeys.add(pin); }
               if (combo) { activeClients.set(combo, ws); registeredKeys.add(combo); }
             }
+
+            // Flush pending offline messages for this device
+            const keysToFlush = [rawId, compactKey, ...Array.from(registeredKeys)];
+            for (const key of keysToFlush) {
+              if (pendingOfflineMessages.has(key)) {
+                const pendingList = pendingOfflineMessages.get(key);
+                console.log(`[OFFLINE FLUSH] Delivering ${pendingList.length} pending messages to ${key}`);
+                pendingList.forEach((msg) => {
+                  ws.send(JSON.stringify(msg));
+                });
+                pendingOfflineMessages.delete(key);
+              }
+            }
           }
           console.log(`[REGISTERED] Device online: ${Array.from(registeredKeys).join(', ')}`);
           break;
 
         case 'E2EE_CHAT_MESSAGE':
+          const rawTargetMsg = String(data.target_id || data.recipient_uuid || '').trim().toUpperCase();
+          const compactTargetMsg = rawTargetMsg.replace(/[-@ ]/g, '');
+          let targetWsMsg = activeClients.get(rawTargetMsg) || activeClients.get(compactTargetMsg);
+
+          if (targetWsMsg && targetWsMsg.readyState === WebSocket.OPEN) {
+            targetWsMsg.send(JSON.stringify(data));
+          } else {
+            // Queue in RAM for when target comes online
+            if (!pendingOfflineMessages.has(rawTargetMsg)) {
+              pendingOfflineMessages.set(rawTargetMsg, []);
+            }
+            pendingOfflineMessages.get(rawTargetMsg).push(data);
+            console.log(`[OFFLINE QUEUE] Stored pending message for offline target: ${rawTargetMsg}`);
+            ws.send(JSON.stringify({ action: 'TARGET_OFFLINE', target_id: rawTargetMsg, queued: true }));
+          }
+          break;
+
         case 'CALL_SIGNAL':
         case 'WEBRTC_CALL_SIGNAL':
           const rawTarget = String(data.target_id || data.recipient_uuid || '').trim().toUpperCase();
           const compactTarget = rawTarget.replace(/[-@ ]/g, '');
 
-          // Match by raw target, compact target, or target parts
           let targetWs = activeClients.get(rawTarget) || activeClients.get(compactTarget);
 
           if (!targetWs && rawTarget.includes('-')) {
