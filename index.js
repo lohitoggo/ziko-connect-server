@@ -1,4 +1,4 @@
-// Ziko Connect — Real-Time Dynamic WorldWave Relay Server
+// Ziko Connect — Real-Time Dynamic WorldWave & WebRTC Relay Server
 const WebSocket = require('ws');
 const PORT = process.env.PORT || 8080;
 
@@ -19,19 +19,20 @@ wss.on('connection', (ws) => {
         case 'REGISTER':
         case 'REGISTER_DEVICE':
           if (data.id) {
-            activeClients.set(data.id, ws);
-            registeredKeys.add(data.id);
-          }
-          if (data.uuid) {
-            activeClients.set(data.uuid, ws);
-            registeredKeys.add(data.uuid);
+            const cleanId = String(data.id).trim().toUpperCase();
+            const compactKey = cleanId.replace(/[-@ ]/g, '');
+            activeClients.set(cleanId, ws);
+            activeClients.set(compactKey, ws);
+            registeredKeys.add(cleanId);
+            registeredKeys.add(compactKey);
           }
           if (data.ziko_number) {
-            const cleanNumber = data.ziko_number.replace(/[- ]/g, '');
-            activeClients.set(data.ziko_number, ws);
-            activeClients.set(cleanNumber, ws);
-            registeredKeys.add(data.ziko_number);
-            registeredKeys.add(cleanNumber);
+            const cleanNum = String(data.ziko_number).trim().toUpperCase();
+            const compactNum = cleanNum.replace(/[-@ ]/g, '');
+            activeClients.set(cleanNum, ws);
+            activeClients.set(compactNum, ws);
+            registeredKeys.add(cleanNum);
+            registeredKeys.add(compactNum);
           }
           console.log(`[REGISTERED] Device online: ${Array.from(registeredKeys).join(', ')}`);
           break;
@@ -39,15 +40,16 @@ wss.on('connection', (ws) => {
         case 'E2EE_CHAT_MESSAGE':
         case 'CALL_SIGNAL':
         case 'WEBRTC_CALL_SIGNAL':
-          const targetKey = (data.target_id || data.recipient_uuid || '').replace(/[-@ ]/g, '');
-          const targetWs = activeClients.get(data.target_id) ||
-                           activeClients.get(data.recipient_uuid) ||
-                           activeClients.get(targetKey);
+          const rawTarget = String(data.target_id || data.recipient_uuid || '').trim().toUpperCase();
+          const compactTarget = rawTarget.replace(/[-@ ]/g, '');
+          const targetWs = activeClients.get(rawTarget) || activeClients.get(compactTarget);
+
+          console.log(`[SIGNAL] Action: ${data.action}, Signal: ${data.signal}, From: ${data.from_id}, Target: ${rawTarget}, Found: ${!!targetWs}`);
 
           if (targetWs && targetWs.readyState === WebSocket.OPEN) {
             targetWs.send(JSON.stringify(data));
           } else {
-            ws.send(JSON.stringify({ action: 'TARGET_OFFLINE', target_id: data.target_id }));
+            ws.send(JSON.stringify({ action: 'TARGET_OFFLINE', target_id: rawTarget }));
           }
           break;
 
@@ -59,7 +61,6 @@ wss.on('connection', (ws) => {
           channelListeners.get(channelId).add(ws);
           ws.channelId = channelId;
 
-          // Broadcast real dynamic count to all listeners in this channel
           const currentCount = channelListeners.get(channelId).size;
           const countPayload = JSON.stringify({
             action: 'CHANNEL_COUNT_UPDATE',
@@ -91,7 +92,6 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     registeredKeys.forEach((key) => activeClients.delete(key));
 
-    // Remove from channel listeners and update count
     if (ws.channelId && channelListeners.has(ws.channelId)) {
       channelListeners.get(ws.channelId).delete(ws);
       const remainingCount = channelListeners.get(ws.channelId).size;
